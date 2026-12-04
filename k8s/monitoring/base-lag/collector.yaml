@@ -1,0 +1,85 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: did-indexer-monitoring
+spec:
+  # The serving Service deliberately withdraws an unsynced single indexer pod.
+  # A separate private DNS record lets the collector read its checkpoint anyway.
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: did-indexer
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: did-indexer-base-lag
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: did-indexer-base-lag
+  template:
+    metadata:
+      labels:
+        app: did-indexer-base-lag
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      tolerations:
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: amd64
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: probe
+          image: asia-southeast1-docker.pkg.dev/humanbased-ai/humanbased/xny-did-resolver@sha256:8066a9c34213756ba33292e7495b23eff2655f1cb0318bee79dde81c52168a0f
+          args: [node, /etc/base-lag/probe.js]
+          ports:
+            - name: metrics
+              containerPort: 9464
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: 250m
+              memory: 512Mi
+          volumeMounts:
+            - name: probe
+              mountPath: /etc/base-lag
+              readOnly: true
+      volumes:
+        - name: probe
+          configMap:
+            name: did-indexer-base-lag
+---
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: did-indexer-base-lag
+spec:
+  selector:
+    matchLabels:
+      app: did-indexer-base-lag
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 30s
+      timeout: 20s

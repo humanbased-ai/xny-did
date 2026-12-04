@@ -4,6 +4,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { Interface, ZeroAddress } = require('ethers');
+const { serveRpcFallbackMetrics } = require('../service/rpcFallbackMetrics');
 
 const INDEXED_OWNER = '0x000000000000000000000000000000000000001a';
 const RPC_OWNER = '0x000000000000000000000000000000000000002b';
@@ -21,6 +22,7 @@ const abi = new Interface([
 
 let indexer;
 let rpc;
+let metrics;
 let resolver;
 let indexerCalls;
 let rpcCalls;
@@ -58,7 +60,8 @@ before(async () => {
       sendJSON(res, { jsonrpc: '2.0', id: call.id, ...payload });
     });
   });
-  await Promise.all([indexer, rpc].map((server) => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))));
+  metrics = http.createServer(serveRpcFallbackMetrics);
+  await Promise.all([indexer, rpc, metrics].map((server) => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))));
   process.env.NODE_CONFIG = JSON.stringify({
     RESOLVER_BACKEND: 'indexer',
     RESOLVER_INDEXER_URL: `http://127.0.0.1:${indexer.address().port}`,
@@ -82,7 +85,7 @@ beforeEach(() => {
 });
 
 after(async () => {
-  await Promise.all([indexer, rpc].map((server) => new Promise((resolve) => {
+  await Promise.all([indexer, rpc, metrics].map((server) => new Promise((resolve) => {
     server.closeAllConnections();
     server.close(resolve);
   })));
@@ -147,4 +150,30 @@ test('an invalid DID never calls either upstream', async () => {
   await assert.rejects(() => resolver.resolve('did:xny:invalid'), (err) => err.status === 400 && err.code === 'invalidDid');
   assert.equal(indexerCalls.length, 0);
   assert.equal(rpcCalls.length, 0);
+});
+
+async function readFallbackMetrics() {
+  const response = await fetch(`http://127.0.0.1:${metrics.address().port}/metrics`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^text\/plain; version=0.0.4/);
+  const body = await response.text();
+  const counts = [...body.matchAll(/^did_resolver_rpc_fallback_total\{reason="([^"]+)"\} (\d+)$/gm)];
+  return Object.fromEntries(counts.map(([, reason, count]) => [reason, Number(count)]));
+}
+
+test('metrics count fallback attempts separately from normal indexer resolutions', async () => {
+  const initial = await readFallbackMetrics();
+  await resolver.resolve(did);
+  assert.deepEqual(await readFallbackMetrics(), initial);
+
+  const miss = `did:xny:33333333-3333-3333-3333-${sequence.toString(16).padStart(12, '0')}`;
+  indexerReply = (res) => sendJSON(res, { ...snapshot, error: 'notFound' }, 404);
+  await resolver.resolve(miss);
+  assert.deepEqual(await readFallbackMetrics(), { ...initial, did_miss: initial.did_miss + 1 });
+
+  const failure = `did:xny:44444444-4444-4444-4444-${sequence.toString(16).padStart(12, '0')}`;
+  indexerReply = (res) => sendJSON(res, {}, 503);
+  rpcFails = true;
+  await assert.rejects(() => resolver.resolve(failure), (err) => err.status === 500);
+  assert.deepEqual(await readFallbackMetrics(), { indexer_error: initial.indexer_error + 1, did_miss: initial.did_miss + 1 });
 });

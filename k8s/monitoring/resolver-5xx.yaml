@@ -1,0 +1,43 @@
+apiVersion: monitoring.googleapis.com/v1
+kind: GlobalRules
+metadata:
+  name: xny-production-did-resolver-5xx
+spec:
+  groups:
+    - name: xny-production-did-resolver-5xx
+      interval: 1m
+      rules:
+        - record: xny_did_resolver_lb_requests_5m
+          expr: |
+            sum(increase(loadbalancing_googleapis_com:https_request_count{
+              monitored_resource="https_lb_rule",
+              project_id="humanbased-ai",
+              url_map_name="k8s2-um-w4me99m5-xny-production-did-resolver-7u2stw2u",
+              response_code_class=~"[1-5]00"
+            }[5m] offset 4m))
+          labels:
+            namespace: xny-production
+        - record: xny_did_resolver_lb_5xx_5m
+          expr: |
+            sum(increase(loadbalancing_googleapis_com:https_request_count{
+              monitored_resource="https_lb_rule",
+              project_id="humanbased-ai",
+              url_map_name="k8s2-um-w4me99m5-xny-production-did-resolver-7u2stw2u",
+              response_code_class="500"
+            }[5m] offset 4m)) or vector(0)
+          labels:
+            namespace: xny-production
+        - alert: DIDResolverHTTP5xxRateHigh
+          expr: |
+            (
+              xny_did_resolver_lb_5xx_5m{namespace="xny-production"}
+              / xny_did_resolver_lb_requests_5m{namespace="xny-production"} > 0.05
+            )
+            and xny_did_resolver_lb_5xx_5m{namespace="xny-production"} >= 3
+          for: 3m
+          labels:
+            namespace: xny-production
+            severity: warning
+          annotations:
+            summary: Production DID resolver HTTP 5xx rate is elevated
+            description: The dedicated resolver ingress exceeded 5% HTTP 5xx and recorded at least three 5xx per five-minute window for three minutes. Compare the load balancer, resolver and indexer health.
