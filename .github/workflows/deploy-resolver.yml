@@ -1,6 +1,6 @@
 name: Deploy resolver
 
-# Only the resolver's own files trigger this. The contracts live in the same repo
+# Only DID indexing, resolver and staging manifests trigger this. The contracts live in the same repo
 # and change far more often; without the path filter every Solidity commit would
 # push an identical image and roll the pods.
 #
@@ -12,7 +12,8 @@ on:
     branches: [main]
     paths:
       - 'services/resolver/**'
-      - 'k8s/xny-staging/resolver.yaml'
+      - 'services/did-indexer/**'
+      - 'k8s/xny-staging/**'
       - '.github/workflows/deploy-resolver.yml'
   workflow_dispatch:
     inputs:
@@ -47,6 +48,7 @@ env:
   # check — derives from this one value.
   NAMESPACE: ${{ inputs.namespace || 'xny-staging' }}
   IMAGE: asia-southeast1-docker.pkg.dev/humanbased-ai/humanbased/xny-did-resolver
+  INDEXER_IMAGE: asia-southeast1-docker.pkg.dev/humanbased-ai/humanbased/xny-did-indexer
 
 jobs:
   # The same job that gates a pull request, called rather than copied so the two
@@ -122,10 +124,48 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Build and push staging indexer
+        if: env.NAMESPACE == 'xny-staging'
+        id: build-indexer
+        uses: docker/build-push-action@v6
+        with:
+          context: services/did-indexer
+          file: services/did-indexer/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.INDEXER_IMAGE }}:${{ steps.meta.outputs.tag }}
+          cache-from: type=gha,scope=did-indexer
+          cache-to: type=gha,scope=did-indexer,mode=max
+
       - uses: google-github-actions/get-gke-credentials@v2
         with:
           cluster_name: ${{ env.CLUSTER }}
           location: ${{ env.REGION }}
+
+      - name: Apply staging indexer
+        if: env.NAMESPACE == 'xny-staging'
+        run: |
+          existing_secret="$(kubectl -n "$NAMESPACE" get secret did-indexer-postgres --ignore-not-found -o name)"
+          if [ -z "$existing_secret" ]; then
+            umask 077
+            password_file="$(mktemp)"
+            trap 'rm -f "$password_file"' EXIT
+            password="$(openssl rand -hex 32)"
+            printf '%s' "$password" > "$password_file"
+            unset password
+            kubectl -n "$NAMESPACE" create secret generic did-indexer-postgres --from-file="password=$password_file"
+          fi
+          sed "s|PLACEHOLDER_INDEXER_IMAGE|${INDEXER_IMAGE}@${DIGEST}|" k8s/xny-staging/did-indexer.yaml | kubectl apply -n "$NAMESPACE" -f -
+        env:
+          DIGEST: ${{ steps.build-indexer.outputs.digest }}
+
+      # The indexer readiness check passes once it has reached the finalized
+      # head. Wait for the initial history replay before changing the resolver.
+      - name: Wait for staging indexer
+        if: env.NAMESPACE == 'xny-staging'
+        run: |
+          kubectl -n "$NAMESPACE" rollout status statefulset/did-indexer-postgres --timeout=8m
+          kubectl -n "$NAMESPACE" rollout status deployment/did-indexer --timeout=26m
 
       # Pin the digest rather than the tag: a tag can be moved, and Deployments
       # that track one can silently pull something else on the next restart.
@@ -154,6 +194,11 @@ jobs:
       - name: Wait for rollout
         run: kubectl -n "$NAMESPACE" rollout status deployment/did-resolver --timeout=11m
 
+      - name: Verify staging resolver end to end
+        if: env.NAMESPACE == 'xny-staging'
+        timeout-minutes: 5
+        run: kubectl -n "$NAMESPACE" exec -i deployment/did-resolver -- node - < services/resolver/scripts/check-staging-rollout.js
+
       - name: Report
         if: always()
-        run: kubectl -n "$NAMESPACE" get deploy,pod -l app=did-resolver
+        run: kubectl -n "$NAMESPACE" get deployment,statefulset,pod -l 'app in (did-resolver,did-indexer,did-indexer-postgres)'

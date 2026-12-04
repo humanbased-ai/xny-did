@@ -4,6 +4,7 @@ const { ResolveError } = require('./resolveError');
 const { parseJsonObject } = require('./bytes');
 const { SubgraphBackend, DEFAULT_TIMEOUT_MS } = require('./backends/subgraph');
 const { RpcBackend } = require('./backends/rpc');
+const { IndexerBackend } = require('./backends/indexer');
 
 // did:xny:<uuid> — the uuid is a uint128 rendered as 8-4-4-4-12 hex.
 // It is NOT a strict v4 UUID (the on-chain uint128 carries no version/variant bits),
@@ -282,12 +283,49 @@ function integerSetting(key) {
   return value;
 }
 
+function withRpcFallback(primary, rpc, label) {
+  return {
+    async fetch(identifier) {
+      let document;
+      try {
+        document = await primary.fetch(identifier);
+      } catch (_) {
+        console.warn(`${label} query failed; trying RPC once`);
+        return rpc.fetch(identifier);
+      }
+      if (document !== null) {
+        return document;
+      }
+      console.warn(`${label} DID not found; confirming through RPC`);
+      return rpc.fetch(identifier);
+    },
+  };
+}
+
 function createBackend() {
   const timeoutMs = integerSetting('RESOLVER_TIMEOUT_MS') || DEFAULT_TIMEOUT_MS;
-
-  // Defaults to rpc: the published image runs on Universal Resolver infrastructure, where
-  // no secret can be supplied. The self-hosted instances opt into subgraph explicitly.
+  // The public image runs on Universal Resolver infrastructure with no secrets.
   const backend = setting('RESOLVER_BACKEND') || 'rpc';
+  if (!['rpc', 'subgraph', 'indexer'].includes(backend)) {
+    throw new Error(
+      `Unknown RESOLVER_BACKEND: ${backend} (expected "rpc", "subgraph" or "indexer")`
+    );
+  }
+
+  const rpc = new RpcBackend(
+    setting('RESOLVER_RPC_URL'),
+    setting('RESOLVER_REGISTRY_ADDRESS'),
+    timeoutMs,
+    integerSetting('RESOLVER_CHAIN_ID')
+  );
+  if (backend === 'indexer') {
+    const indexer = new IndexerBackend(
+      config.get('RESOLVER_INDEXER_URL'),
+      integerSetting('RESOLVER_INDEXER_TIMEOUT_MS') || 2000,
+      { chainId: rpc.chainId, registryAddress: rpc.registryAddress }
+    );
+    return withRpcFallback(indexer, rpc, 'Indexer');
+  }
 
   if (backend === 'subgraph') {
     const graph = new SubgraphBackend(
@@ -295,44 +333,10 @@ function createBackend() {
       config.get('RESOLVER_GRAPH_ACCESS_TOKEN'),
       timeoutMs
     );
-    const rpc = new RpcBackend(
-      setting('RESOLVER_RPC_URL'),
-      setting('RESOLVER_REGISTRY_ADDRESS'),
-      timeoutMs,
-      integerSetting('RESOLVER_CHAIN_ID')
-    );
-    return {
-      async fetch(identifier) {
-        let document;
-        try {
-          document = await graph.fetch(identifier);
-        } catch (_) {
-          console.warn('Graph query failed; trying RPC once');
-          return rpc.fetch(identifier);
-        }
-        if (document !== null) {
-          return document;
-        }
-        console.warn('Graph DID not found; confirming through RPC');
-        return rpc.fetch(identifier);
-      },
-    };
+    return withRpcFallback(graph, rpc, 'Graph');
   }
 
-  // Falling through to rpc on a typo would leave a pod healthy and quietly serving
-  // production traffic off a public endpoint, where the only symptom is rate limiting.
-  if (backend !== 'rpc') {
-    throw new Error(
-      `Unknown RESOLVER_BACKEND: ${backend} (expected "rpc" or "subgraph")`
-    );
-  }
-
-  return new RpcBackend(
-    setting('RESOLVER_RPC_URL'),
-    setting('RESOLVER_REGISTRY_ADDRESS'),
-    timeoutMs,
-    integerSetting('RESOLVER_CHAIN_ID')
-  );
+  return rpc;
 }
 
 const ResolverInstance = new Resolver(createBackend());

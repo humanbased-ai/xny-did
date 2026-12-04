@@ -1,0 +1,185 @@
+# Applied by the staging deploy workflow, which creates the database password
+# Secret on first deploy and substitutes the indexer image digest.
+apiVersion: v1
+kind: Service
+metadata:
+  name: did-indexer-postgres
+  namespace: xny-staging
+spec:
+  clusterIP: None
+  selector:
+    app: did-indexer-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: did-indexer-postgres
+  namespace: xny-staging
+spec:
+  serviceName: did-indexer-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app: did-indexer-postgres
+  template:
+    metadata:
+      labels:
+        app: did-indexer-postgres
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: did_indexer
+            - name: POSTGRES_USER
+              value: did_indexer
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: did-indexer-postgres
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -U, did_indexer, -d, did_indexer]
+            timeoutSeconds: 3
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        storageClassName: standard-rwo
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 10Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: did-indexer
+  namespace: xny-staging
+spec:
+  selector:
+    app: did-indexer
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: did-indexer
+  namespace: xny-staging
+spec:
+  replicas: 1
+  # Use one writer during rollouts. Resolver uses RPC while the indexer restarts.
+  strategy:
+    type: Recreate
+  progressDeadlineSeconds: 1500
+  selector:
+    matchLabels:
+      app: did-indexer
+  template:
+    metadata:
+      labels:
+        app: did-indexer
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      tolerations:
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: amd64
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: did-indexer
+          image: PLACEHOLDER_INDEXER_IMAGE
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: DID_INDEXER_NETWORK
+              value: base-sepolia
+            - name: DID_INDEXER_RPC_URL
+              # This endpoint serves logs back to the registry deployment.
+              value: https://base-sepolia.gateway.tenderly.co
+            - name: DID_INDEXER_BATCH_SIZE
+              value: "2000000"
+            - name: DID_INDEXER_LISTEN_ADDR
+              value: ":8080"
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: did-indexer-postgres
+                  key: password
+            - name: DID_INDEXER_DATABASE_URL
+              value: "postgres://did_indexer:$(POSTGRES_PASSWORD)@did-indexer-postgres:5432/did_indexer?sslmode=disable"
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: http
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
