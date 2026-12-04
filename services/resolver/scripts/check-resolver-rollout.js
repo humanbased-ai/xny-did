@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { setTimeout: delay } = require('node:timers/promises');
 
 const runChild = promisify(execFile);
 const [, , chainIDArg, knownDID, publicURL] = process.argv;
@@ -69,19 +70,35 @@ async function main() {
   assert.equal(primary.id, knownDID);
   assert.deepEqual(primary, fallback, 'indexer and RPC documents differ');
 
-  async function checkEndpoint(baseURL) {
+  async function checkEndpoint(baseURL, timeout) {
     const endpoint = (did) => new URL('/1.0/identifiers/' + did, baseURL);
-    const resolved = await fetch(endpoint(knownDID), { signal: AbortSignal.timeout(25000) });
+    const resolved = await fetch(endpoint(knownDID), { signal: AbortSignal.timeout(timeout) });
     assert.equal(resolved.status, 200, 'deployed resolver known DID');
     assert.deepEqual(await resolved.json(), primary);
-    const missing = await fetch(endpoint(unknownDID), { signal: AbortSignal.timeout(25000) });
+    const missing = await fetch(endpoint(unknownDID), { signal: AbortSignal.timeout(timeout) });
     assert.equal(missing.status, 404, 'deployed resolver unknown DID');
     assert.equal((await missing.json()).didResolutionMetadata.error, 'notFound');
   }
 
-  await checkEndpoint('http://127.0.0.1:8080');
+  await checkEndpoint('http://127.0.0.1:8080', 25000);
   if (publicURL) {
-    await checkEndpoint(publicURL);
+    // Kubernetes can finish before the load balancer removes draining pods.
+    const deadline = performance.now() + 90000;
+    let consecutive = 0;
+    while (consecutive < 3) {
+      try {
+        await checkEndpoint(publicURL, 5000);
+        consecutive++;
+      } catch (error) {
+        if (performance.now() >= deadline) {
+          throw error;
+        }
+        consecutive = 0;
+      }
+      if (consecutive < 3) {
+        await delay(5000);
+      }
+    }
   }
 
   console.log(JSON.stringify({

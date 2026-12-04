@@ -176,10 +176,9 @@ jobs:
           revision="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')"
           [[ "$revision" =~ ^[0-9]+$ ]]
           kubectl -n "$NAMESPACE" rollout history deployment/did-resolver --revision="$revision" >/dev/null
-          image="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o jsonpath='{.spec.template.spec.containers[?(@.name=="did-resolver")].image}')"
-          test -n "$image"
+          template_hash="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o json | jq -cS '.spec.template' | sha256sum | cut -d' ' -f1)"
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
-          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "template_hash=$template_hash" >> "$GITHUB_OUTPUT"
 
       # Pin the digest rather than the tag: a tag can be moved, and Deployments
       # that track one can silently pull something else on the next restart.
@@ -229,7 +228,7 @@ jobs:
         if: failure() && env.NAMESPACE == 'xny-production' && steps.previous.outcome == 'success' && steps.apply.outcome != 'skipped'
         env:
           PREVIOUS_REVISION: ${{ steps.previous.outputs.revision }}
-          PREVIOUS_IMAGE: ${{ steps.previous.outputs.image }}
+          PREVIOUS_TEMPLATE_HASH: ${{ steps.previous.outputs.template_hash }}
         run: |
           rollout_id="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o jsonpath='{.spec.template.metadata.annotations.xny\.codatta\.io/rollout-id}')"
           if [[ "$rollout_id" != "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]; then
@@ -238,8 +237,8 @@ jobs:
           fi
           kubectl -n "$NAMESPACE" rollout undo deployment/did-resolver --to-revision="$PREVIOUS_REVISION"
           kubectl -n "$NAMESPACE" rollout status deployment/did-resolver --timeout=11m
-          restored_image="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o jsonpath='{.spec.template.spec.containers[?(@.name=="did-resolver")].image}')"
-          test "$restored_image" = "$PREVIOUS_IMAGE"
+          restored_template_hash="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o json | jq -cS '.spec.template' | sha256sum | cut -d' ' -f1)"
+          test "$restored_template_hash" = "$PREVIOUS_TEMPLATE_HASH"
 
       - name: Report
         if: always()
