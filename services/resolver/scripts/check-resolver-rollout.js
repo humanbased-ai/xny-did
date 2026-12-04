@@ -5,7 +5,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 
 const runChild = promisify(execFile);
-const knownDID = 'did:xny:00de05e5-3be2-48c3-9753-2b62d4c3c998';
+const [, , chainIDArg, knownDID, publicURL] = process.argv;
 const unknownDID = 'did:xny:ffffffff-ffff-ffff-ffff-ffffffffffff';
 const unreachable = 'http://127.0.0.1:1';
 
@@ -48,14 +48,15 @@ async function resolveWithUnavailableBackend(env, label) {
 
 async function main() {
   assert.equal(process.env.RESOLVER_BACKEND, 'indexer', 'deployed resolver backend');
-  assert.equal(process.env.RESOLVER_CHAIN_ID, '84532', 'deployed resolver chain');
+  assert.ok(knownDID && /^[0-9]+$/.test(chainIDArg), 'provide the expected chain ID and known DID');
+  assert.equal(process.env.RESOLVER_CHAIN_ID, chainIDArg, 'deployed resolver chain');
   const indexer = new URL(process.env.RESOLVER_INDEXER_URL);
   const status = await fetch(new URL('/v1/status', indexer), {
     signal: AbortSignal.timeout(5000),
   });
   assert.equal(status.status, 200, 'indexer snapshot HTTP status');
   const snapshot = await status.json();
-  assert.equal(snapshot.chainId, 84532);
+  assert.equal(snapshot.chainId, Number(chainIDArg));
   assert.equal(snapshot.synced, true, 'indexer must be caught up');
   assert.equal(snapshot.registry.toLowerCase(), process.env.RESOLVER_REGISTRY_ADDRESS.toLowerCase());
 
@@ -68,13 +69,20 @@ async function main() {
   assert.equal(primary.id, knownDID);
   assert.deepEqual(primary, fallback, 'indexer and RPC documents differ');
 
-  const url = 'http://127.0.0.1:8080/1.0/identifiers/';
-  const resolved = await fetch(url + knownDID, { signal: AbortSignal.timeout(25000) });
-  assert.equal(resolved.status, 200, 'deployed resolver known DID');
-  assert.deepEqual(await resolved.json(), primary);
-  const missing = await fetch(url + unknownDID, { signal: AbortSignal.timeout(25000) });
-  assert.equal(missing.status, 404, 'deployed resolver unknown DID');
-  assert.equal((await missing.json()).didResolutionMetadata.error, 'notFound');
+  async function checkEndpoint(baseURL) {
+    const endpoint = (did) => new URL('/1.0/identifiers/' + did, baseURL);
+    const resolved = await fetch(endpoint(knownDID), { signal: AbortSignal.timeout(25000) });
+    assert.equal(resolved.status, 200, 'deployed resolver known DID');
+    assert.deepEqual(await resolved.json(), primary);
+    const missing = await fetch(endpoint(unknownDID), { signal: AbortSignal.timeout(25000) });
+    assert.equal(missing.status, 404, 'deployed resolver unknown DID');
+    assert.equal((await missing.json()).didResolutionMetadata.error, 'notFound');
+  }
+
+  await checkEndpoint('http://127.0.0.1:8080');
+  if (publicURL) {
+    await checkEndpoint(publicURL);
+  }
 
   console.log(JSON.stringify({
     chainId: snapshot.chainId,
@@ -83,10 +91,11 @@ async function main() {
     fallback: '200 with indexer unavailable',
     deployedKnownDID: 200,
     deployedUnknownDID: 404,
+    ...(publicURL ? { publicKnownDID: 200, publicUnknownDID: 404 } : {}),
   }));
 }
 
 main().catch((err) => {
-  console.error('Staging smoke failed:', err.message);
+  console.error('Resolver smoke failed:', err.message);
   process.exitCode = 1;
 });
