@@ -51,6 +51,20 @@ stops. Verify that the RPC provider serves the intended chain before restarting.
 If the stored hash belongs to a discarded chain, rebuild into a fresh database
 from the deployment block.
 
+## Deploy the production indexer
+
+The [production manifest](../../k8s/xny-production/did-indexer.yaml) deploys the
+Base indexer and its dedicated PostgreSQL StatefulSet. Its RPC URL comes from
+`xny-secrets` key `INDEXER_RPC_URL`. Before the first apply, create the
+`did-indexer-postgres` Secret in `xny-production` with a generated hex password
+under the `password` key. Preserve that Secret and the database PVC on redeploy.
+
+On the first backfill, add `DID_INDEXER_STOP_BLOCK` to a temporary copy of the
+manifest before applying it. While the indexer is pinned, port-forward the
+deployment directly to reach the read API. After comparing the pinned snapshot
+with RPC, apply the checked-in manifest to resume tailing finalized blocks. Wait
+for the deployment to become ready and verify `synced: true` in `/v1/status`.
+
 ## Verify parity with the RPC resolver
 
 Set `DID_INDEXER_STOP_BLOCK` to a finalized block and wait until `/v1/status`
