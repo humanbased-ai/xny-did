@@ -1,0 +1,32 @@
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: did-resolver
+  namespace: xny-production
+spec:
+  selector:
+    matchLabels:
+      app: did-resolver
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s
+---
+apiVersion: monitoring.googleapis.com/v1
+kind: Rules
+metadata:
+  name: did-resolver-rpc-fallback
+  namespace: xny-production
+spec:
+  groups:
+    - name: did-resolver-rpc-fallback
+      interval: 30s
+      rules:
+        - alert: DidResolverRpcFallbackHigh
+          expr: |
+            sum(increase(did_resolver_rpc_fallback_total{job="did-resolver",reason="indexer_error"}[5m])) >= 5
+          labels:
+            severity: warning
+          annotations:
+            summary: Production DID resolver is falling back to RPC
+            description: The resolver made at least five RPC fallback attempts in five minutes after indexer query failures. Check the DID indexer status and resolver logs.

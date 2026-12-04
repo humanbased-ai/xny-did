@@ -1,0 +1,30 @@
+apiVersion: monitoring.googleapis.com/v1
+kind: Rules
+metadata:
+  name: did-indexer-base-lag
+spec:
+  groups:
+    - name: did-indexer-base-lag
+      interval: 1m
+      rules:
+        - alert: DIDIndexerBaseFinalizedLag
+          expr: xny_did_indexer_base_lag_blocks{job="did-indexer-base-lag"} > 90
+          for: 3m
+          labels:
+            severity: warning
+          annotations:
+            summary: DID indexer is more than 90 blocks behind Base finalized
+            description: The checkpoint has lagged both Base finalized references for at least three minutes. Check indexer scan, database, and RPC health.
+        - alert: DIDIndexerBaseLagProbeUnavailable
+          expr: |
+            max by (source) (xny_did_indexer_base_probe_success{job="did-indexer-base-lag"}) == 0
+            or
+            absent(xny_did_indexer_base_probe_success{job="did-indexer-base-lag",source="indexer"})
+            or
+            absent(xny_did_indexer_base_probe_success{job="did-indexer-base-lag",source="base_rpc"})
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: DID indexer Base lag cannot be measured
+            description: The Base lag probe has lacked valid data from {{ $labels.source }} for five minutes. Check the collector target, indexer status, and both Base RPC references.

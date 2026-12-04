@@ -3,9 +3,10 @@
 const http = require('http');
 const { createApp } = require('./app');
 const ResolverInstance = require('./service/resolver');
+const { serveRpcFallbackMetrics } = require('./service/rpcFallbackMetrics');
 
 // Read straight from process.env rather than through the `config` package: these
-// two have defaults that suit every deployment, and config/default.json is
+// serving settings have defaults that suit every deployment, and config/default.json is
 // gitignored, so routing them through config.get() would force each environment
 // to supply a value or crash on boot. The Graph settings are the opposite case
 // and stay in config — see service/resolver.js.
@@ -22,6 +23,17 @@ global.Resolver = ResolverInstance;
 const { app, state } = createApp();
 
 const server = http.createServer(app);
+
+// Leave metrics disabled in third-party deployments unless a port is configured.
+// The production Ingress only routes to the main listener.
+const metricsPort = Number(process.env.RESOLVER_METRICS_PORT);
+if (Number.isInteger(metricsPort) && metricsPort > 0 && metricsPort <= 65535) {
+    const metricsServer = http.createServer(serveRpcFallbackMetrics);
+    metricsServer.on('error', (error) => {
+        console.error('Resolver metrics listener failed:', error.message);
+    });
+    metricsServer.listen(metricsPort);
+}
 
 server.listen(serverPort, function () {
     console.log('Your server is listening on port %d (http://localhost:%d)', serverPort, serverPort);

@@ -5,6 +5,7 @@ const { parseJsonObject } = require('./bytes');
 const { SubgraphBackend, DEFAULT_TIMEOUT_MS } = require('./backends/subgraph');
 const { RpcBackend } = require('./backends/rpc');
 const { IndexerBackend } = require('./backends/indexer');
+const { recordRpcFallback } = require('./rpcFallbackMetrics');
 
 // did:xny:<uuid> — the uuid is a uint128 rendered as 8-4-4-4-12 hex.
 // It is NOT a strict v4 UUID (the on-chain uint128 carries no version/variant bits),
@@ -283,19 +284,21 @@ function integerSetting(key) {
   return value;
 }
 
-function withRpcFallback(primary, rpc, label) {
+function withRpcFallback(primary, rpc, label, recordFallback) {
   return {
     async fetch(identifier) {
       let document;
       try {
         document = await primary.fetch(identifier);
       } catch (_) {
+        recordFallback?.('indexer_error');
         console.warn(`${label} query failed; trying RPC once`);
         return rpc.fetch(identifier);
       }
       if (document !== null) {
         return document;
       }
+      recordFallback?.('did_miss');
       console.warn(`${label} DID not found; confirming through RPC`);
       return rpc.fetch(identifier);
     },
@@ -324,7 +327,7 @@ function createBackend() {
       integerSetting('RESOLVER_INDEXER_TIMEOUT_MS') || 2000,
       { chainId: rpc.chainId, registryAddress: rpc.registryAddress }
     );
-    return withRpcFallback(indexer, rpc, 'Indexer');
+    return withRpcFallback(indexer, rpc, 'Indexer', recordRpcFallback);
   }
 
   if (backend === 'subgraph') {

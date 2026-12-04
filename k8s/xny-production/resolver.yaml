@@ -3,8 +3,8 @@
 # The staging copy of this file is k8s/xny-staging/resolver.yaml. Everything that
 # diverges from it carries a comment saying why; the divergences are the
 # namespace, the hostname, two replicas, the PodDisruptionBudget and spread
-# constraint that make those two replicas mean something, the longer drain, and
-# the looser liveness timeout. Anything else differing is a mistake.
+# constraint that make those two replicas mean something, the longer drain,
+# the looser liveness timeout, and the internal production metrics listener.
 #
 # Applied by .github/workflows/deploy-resolver.yml, which rewrites the image
 # reference to the digest it just pushed. Applying this file by hand leaves the
@@ -98,10 +98,15 @@ spec:
           ports:
             - containerPort: 8080
               protocol: TCP
+            - name: metrics
+              containerPort: 9464
+              protocol: TCP
           envFrom:
             - configMapRef:
                 name: xny-common
           env:
+            - name: RESOLVER_METRICS_PORT
+              value: "9464"
             - name: RESOLVER_BACKEND
               value: indexer
             - name: RESOLVER_INDEXER_URL
