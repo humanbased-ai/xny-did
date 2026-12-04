@@ -199,23 +199,24 @@ class RpcBackend {
     req.timeout = this.timeoutMs;
     // staticNetwork stops ethers from spending an eth_chainId round-trip before every
     // call, and pins the chain so a misconfigured endpoint fails loudly.
-    const provider = new ethers.JsonRpcProvider(req, this.chainId, {
+    this.provider = new ethers.JsonRpcProvider(req, this.chainId, {
       staticNetwork: true,
     });
     this.registry = new ethers.Contract(
       this.registryAddress,
       REGISTRY_ABI,
-      provider
+      this.provider
     );
   }
 
   /**
    * @param {string} identifier - a validated did:xny identifier
+   * @param {number} [blockTag] - Exact block height for historical comparison
    * @returns {Promise<object|null>} the raw DIDDocument shape, or null if unregistered
    */
-  async fetch(identifier) {
+  async fetch(identifier, blockTag) {
     const [, owner, controller, , arrayAttributes] =
-      await this.registry.getDidDocument(didToUint128(identifier));
+      await this.registry.getDidDocument(didToUint128(identifier), { blockTag });
 
     // getDidDocument does not revert for an unknown identifier — it returns a zeroed
     // struct (DIDRegistry.sol:643-687), so the zero owner is the not-found signal.

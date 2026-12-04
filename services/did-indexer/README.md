@@ -1,0 +1,97 @@
+# DID Registry indexer
+
+The worker replays DID Registry logs from the deployment block and polls the RPC
+provider for finalized blocks. It checks the chain ID before writing to
+PostgreSQL. Registry logs, owner, controller and attribute projections, and the
+next-block checkpoint commit together. Chain ID and registry address scope the data.
+
+Controller order follows the registry's set, including moving the last
+controller into a freed slot. Array attributes retain their original slot and
+bytes after revocation. Custom key-value attributes retain their latest value
+until revoked. The first startup against an owner-only database replays its
+saved logs to build the new projections. Stop the owner-only writer before
+starting the new version.
+
+## Run locally
+
+Use Go 1.24 or later, a dedicated PostgreSQL database, and a Base RPC endpoint
+that serves historical logs from the deployment block and supports the
+`finalized` block tag. The worker prepares its tables at startup.
+
+| Environment variable | Value |
+| --- | --- |
+| `DID_INDEXER_NETWORK` | `base` or `base-sepolia` |
+| `DID_INDEXER_RPC_URL` | HTTP or HTTPS JSON-RPC URL for the selected network |
+| `DID_INDEXER_DATABASE_URL` | PostgreSQL connection string |
+| `DID_INDEXER_BATCH_SIZE` | Max blocks per log query, default 500. Set it within the RPC provider's supported range. |
+| `DID_INDEXER_LISTEN_ADDR` | Read API listen address, default `127.0.0.1:8080` |
+| `DID_INDEXER_STOP_BLOCK` | Optional inclusive finalized block ceiling. The read API continues to serve after the worker reaches it. |
+
+From this directory, run `go run .` with the environment variables set.
+
+## Read API
+
+- `GET /v1/status` returns `chainId`, `registry`, `blockNumber`, and `blockHash`
+  for the most recently committed block, plus `synced` to indicate that the
+  worker recently verified it had reached the finalized tip.
+- `GET /v1/dids/{did}` returns that snapshot alongside `id`, `owner`,
+  `controllers`, `kvAttributes`, and `arrayAttributes`. Controllers start with
+  the DID itself. Values are hex-encoded bytes. Each array item carries its
+  original value and `revoked` flag, with its list position matching the
+  registry slot. Arrays without any slots are omitted from `arrayAttributes`.
+  An unknown DID or zero owner returns `404` with the same snapshot fields.
+- `GET /health` reports process health. `GET /ready` returns `200` while
+  the current checkpoint has recently been verified at the finalized tip.
+- Both data routes return `503` until the first commit. A malformed DID returns `400`.
+
+`did_indexer_checkpoint.next_block` is the first block the worker still needs
+to scan. Compare `next_block - 1` with the RPC provider's finalized block to
+measure lag. When the hash of the last committed block changes, the worker
+stops. Verify that the RPC provider serves the intended chain before restarting.
+If the stored hash belongs to a discarded chain, rebuild into a fresh database
+from the deployment block.
+
+## Deploy the production indexer
+
+The [production manifest](../../k8s/xny-production/did-indexer.yaml) deploys the
+Base indexer and its dedicated PostgreSQL StatefulSet. Its RPC URL comes from
+`xny-secrets` key `INDEXER_RPC_URL`. Before the first apply, create the
+`did-indexer-postgres` Secret in `xny-production` with a generated hex password
+under the `password` key. Preserve that Secret and the database PVC on redeploy.
+
+On the first backfill, add `DID_INDEXER_STOP_BLOCK` to a temporary copy of the
+manifest before applying it. While the indexer is pinned, port-forward the
+deployment directly to reach the read API. After comparing the pinned snapshot
+with RPC, apply the checked-in manifest to resume tailing finalized blocks. Wait
+for the deployment to become ready and verify `synced: true` in `/v1/status`.
+
+## Verify parity with the RPC resolver
+
+Set `DID_INDEXER_STOP_BLOCK` to a finalized block and wait until `/v1/status`
+reports that block. Export every indexed identifier from the dedicated database,
+including DIDs whose owner is zero. For Base Sepolia, the query is:
+
+```sql
+SELECT 'did:xny:' || identifier
+FROM did_indexer_identity
+WHERE chain_id = 84532
+  AND registry = decode('49bc9d93b52367b9fc173c5ba206d0202a89643a', 'hex')
+ORDER BY identifier;
+```
+
+Save one DID per line and run the check from `services/resolver` after installing its Node dependencies.
+
+```sh
+DID_INDEXER_URL=http://127.0.0.1:8080 \
+  node scripts/check-indexer-parity.js /path/to/dids.txt
+```
+
+The script uses `DID_INDEXER_RPC_URL` to read the contract at the API's block.
+It verifies the chain and block hash, then compares the backend JSON and final
+DID Documents byte for byte. Use an RPC endpoint that supports historical
+`eth_call` at the pinned block.
+
+Run `go test ./...` for scanner and ABI checks. Set
+`DID_INDEXER_TEST_DATABASE_URL` to a PostgreSQL URL for a disposable test
+database to also exercise the read API, projection replay, transactions, and
+concurrent writers. The integration tests use isolated schemas.

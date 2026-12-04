@@ -7,6 +7,7 @@ Monorepo for the **did:xny** decentralized identity method.
 - **`contracts/`** — Solidity implementation of the did:xny method (DID registry, registrar) plus Python ops scripts. Built with [Foundry](https://getfoundry.sh/).
 - **`services/`**
   - **`indexer/`** — [The Graph](https://thegraph.com/) subgraph indexing on-chain DID events (TypeScript).
+  - **[`did-indexer/`](./services/did-indexer/)** — Go worker that indexes DID Registry events from Base into PostgreSQL.
   - **`resolver/`** — [Universal Resolver](https://github.com/decentralized-identity/universal-resolver/) driver: resolves `did:xny:<id>` to a DID Document by querying the subgraph (Node.js).
 - **`docs/`** — did:xny method specification and design docs.
 

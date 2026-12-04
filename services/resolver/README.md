@@ -17,8 +17,8 @@ did:xny:95228308-9d75-4dd8-8958-2713b92d3d71
 
 ## Backends
 
-Resolution uses the existing `rpc` or `subgraph` mode selected by `RESOLVER_BACKEND`.
-Both sources use the same document shape, but must target the same registry contract
+Resolution uses the `rpc`, `indexer`, or `subgraph` mode selected by `RESOLVER_BACKEND`.
+All sources use the same document shape, but must target the same registry contract
 on the same chain — the checked-in
 `services/indexer/subgraph.yaml` targets Base Sepolia, so a local subgraph built from it
 and the Base mainnet rpc defaults would disagree simply by reading two different chains.
@@ -26,12 +26,19 @@ and the Base mainnet rpc defaults would disagree simply by reading two different
 | `RESOLVER_BACKEND` | Reads | Needs a secret |
 | ------------------ | ----- | -------------- |
 | `rpc` (default)    | `DIDRegistry.getDidDocument` over a public Base mainnet RPC endpoint | no |
+| `indexer`          | Self-hosted indexer first, with one RPC attempt on a miss, error, or unsynchronized read | no |
 | `subgraph`         | Graph first, then one RPC attempt on upstream failure or a missing DID | yes, `RESOLVER_GRAPH_ACCESS_TOKEN` |
 
 The image defaults to `rpc` and starts with no environment variables set, which is what
 running as a Universal Resolver driver requires: DIF builds and runs the container on
 their own infrastructure from a public `.env`. The self-hosted manifests select their
-backend explicitly. Staging selects `subgraph` on Base Sepolia with matching RPC settings.
+backend explicitly. Staging selects `indexer` on Base Sepolia with matching RPC settings.
+
+In `indexer` mode, the resolver accepts data when the indexer has recently reached
+the finalized head and reports the configured chain and registry. RPC handles misses,
+errors, and out-of-sync reads. The indexer attempt has a separate 2-second default
+timeout. The next request tries the indexer again. Set `NODE_DEBUG=did-indexer` to
+trace successful indexer reads. Indexer results reflect finalized chain state.
 
 Every valid request in `subgraph` mode tries Graph first. A timeout, transport failure,
 non-success HTTP status, GraphQL error, invalid JSON, missing expected GraphQL data
@@ -53,15 +60,17 @@ freshness guarantee. The existing finalized payment/anchor delivery checks are u
 
 | Variable | Backend | Default |
 | -------- | ------- | ------- |
-| `RESOLVER_BACKEND` | both | `rpc` |
-| `RESOLVER_RPC_URL` | both | `https://mainnet.base.org` |
-| `RESOLVER_REGISTRY_ADDRESS` | both | `0xf73eD23b998b3987503F4F4Ba4eAb85386ebfCC4` (Base mainnet registry proxy) |
-| `RESOLVER_CHAIN_ID` | both | `8453` |
+| `RESOLVER_BACKEND` | all | `rpc` |
+| `RESOLVER_RPC_URL` | all | `https://mainnet.base.org` |
+| `RESOLVER_REGISTRY_ADDRESS` | all | `0xf73eD23b998b3987503F4F4Ba4eAb85386ebfCC4` (Base mainnet registry proxy) |
+| `RESOLVER_CHAIN_ID` | all | `8453` |
+| `RESOLVER_INDEXER_URL` | indexer | none, required |
+| `RESOLVER_INDEXER_TIMEOUT_MS` | indexer | `2000` |
 | `RESOLVER_GRAPH_URL` | subgraph | none, required |
 | `RESOLVER_GRAPH_ACCESS_TOKEN` | subgraph | none, required |
-| `RESOLVER_TIMEOUT_MS` | both | `10000` |
+| `RESOLVER_TIMEOUT_MS` | RPC and subgraph attempts | `10000` |
 
-One difference between the backends is not reconcilable: after a controller has been
+The subgraph can differ from both RPC and the self-hosted indexer: after a controller has been
 revoked, the entries of `controller` past the first may come back in a different order.
 The registry stores controllers in an `EnumerableSet`, whose removal swaps the last
 element into the freed slot, while the subgraph preserves insertion order. The set is the
@@ -73,8 +82,7 @@ Base mainnet is the authoritative deployment for `did:xny` resolution
 testnet deployment means overriding `RESOLVER_RPC_URL`, `RESOLVER_REGISTRY_ADDRESS` and
 `RESOLVER_CHAIN_ID` together. Staging sets chain `84532` and registry
 `0x49bc9d93B52367b9Fc173C5bA206d0202A89643a`; its RPC endpoint comes from the existing
-`xny-secrets/XNY_RPC_URL` reference. Its existing Graph configuration and credential
-reference remain unchanged. The production manifest declares a Base mainnet subgraph,
+`xny-secrets/XNY_RPC_URL` reference. The production manifest declares a Base mainnet subgraph,
 matching the RPC defaults. Local subgraph configurations must supply matching RPC
 settings when their indexed deployment differs from those defaults.
 

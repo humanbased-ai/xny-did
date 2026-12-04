@@ -55,14 +55,15 @@ spec:
           ports:
             - containerPort: 8080
               protocol: TCP
-          # Graph configuration comes from this ConfigMap; RPC remains the fallback.
           envFrom:
             - configMapRef:
                 name: xny-common
           env:
             # Keep staging's chain and registry explicit: image defaults target Base mainnet.
             - name: RESOLVER_BACKEND
-              value: subgraph
+              value: indexer
+            - name: RESOLVER_INDEXER_URL
+              value: http://did-indexer:8080
             - name: RESOLVER_CHAIN_ID
               value: "84532"
             - name: RESOLVER_REGISTRY_ADDRESS
@@ -72,11 +73,6 @@ spec:
                 secretKeyRef:
                   name: xny-secrets
                   key: XNY_RPC_URL
-            - name: RESOLVER_GRAPH_ACCESS_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: xny-secrets
-                  key: RESOLVER_GRAPH_ACCESS_TOKEN
           # /health never calls the backend: an upstream outage must not
           # restart-loop the pods on top of it.
           startupProbe:

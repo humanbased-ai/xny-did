@@ -98,30 +98,27 @@ spec:
           ports:
             - containerPort: 8080
               protocol: TCP
-          # RESOLVER_GRAPH_URL comes from here, and must point at the Base
-          # mainnet subgraph in this namespace. config.get() throws on a missing
-          # key, so a namespace without it fails the pod on boot rather than
-          # letting it serve errors.
           envFrom:
             - configMapRef:
                 name: xny-common
           env:
-            # The image defaults to the rpc backend so it can run without secrets on
-            # Universal Resolver infrastructure. The self-hosted instances read the
-            # subgraph first with RPC fallback, and have to say so.
             - name: RESOLVER_BACKEND
-              value: subgraph
-            # See terminationGracePeriodSeconds above for why this is 60s here
-            # and 5s (the code default) in staging.
-            - name: RESOLVER_DRAIN_MS
-              value: '60000'
-            - name: RESOLVER_GRAPH_ACCESS_TOKEN
+              value: indexer
+            - name: RESOLVER_INDEXER_URL
+              value: http://did-indexer:8080
+            - name: RESOLVER_CHAIN_ID
+              value: "8453"
+            - name: RESOLVER_REGISTRY_ADDRESS
+              value: "0xf73eD23b998b3987503F4F4Ba4eAb85386ebfCC4"
+            - name: RESOLVER_RPC_URL
               valueFrom:
                 secretKeyRef:
                   name: xny-secrets
-                  key: RESOLVER_GRAPH_ACCESS_TOKEN
-          # /health never calls the subgraph: an upstream outage must not
-          # restart-loop the pods on top of it.
+                  key: XNY_CLOUD_RPC_URL
+            # See terminationGracePeriodSeconds above for the production drain time.
+            - name: RESOLVER_DRAIN_MS
+              value: '60000'
+          # /health is dependency-free so upstream outages do not restart pods.
           startupProbe:
             httpGet:
               path: /health

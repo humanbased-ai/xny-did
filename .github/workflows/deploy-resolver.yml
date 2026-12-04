@@ -1,6 +1,6 @@
 name: Deploy resolver
 
-# Only the resolver's own files trigger this. The contracts live in the same repo
+# Only DID indexing, resolver and staging manifests trigger this. The contracts live in the same repo
 # and change far more often; without the path filter every Solidity commit would
 # push an identical image and roll the pods.
 #
@@ -12,7 +12,8 @@ on:
     branches: [main]
     paths:
       - 'services/resolver/**'
-      - 'k8s/xny-staging/resolver.yaml'
+      - 'services/did-indexer/**'
+      - 'k8s/xny-staging/**'
       - '.github/workflows/deploy-resolver.yml'
   workflow_dispatch:
     inputs:
@@ -47,6 +48,7 @@ env:
   # check — derives from this one value.
   NAMESPACE: ${{ inputs.namespace || 'xny-staging' }}
   IMAGE: asia-southeast1-docker.pkg.dev/humanbased-ai/humanbased/xny-did-resolver
+  INDEXER_IMAGE: asia-southeast1-docker.pkg.dev/humanbased-ai/humanbased/xny-did-indexer
 
 jobs:
   # The same job that gates a pull request, called rather than copied so the two
@@ -122,10 +124,61 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Build and push staging indexer
+        if: env.NAMESPACE == 'xny-staging'
+        id: build-indexer
+        uses: docker/build-push-action@v6
+        with:
+          context: services/did-indexer
+          file: services/did-indexer/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.INDEXER_IMAGE }}:${{ steps.meta.outputs.tag }}
+          cache-from: type=gha,scope=did-indexer
+          cache-to: type=gha,scope=did-indexer,mode=max
+
       - uses: google-github-actions/get-gke-credentials@v2
         with:
           cluster_name: ${{ env.CLUSTER }}
           location: ${{ env.REGION }}
+
+      - name: Apply staging indexer
+        if: env.NAMESPACE == 'xny-staging'
+        run: |
+          existing_secret="$(kubectl -n "$NAMESPACE" get secret did-indexer-postgres --ignore-not-found -o name)"
+          if [ -z "$existing_secret" ]; then
+            umask 077
+            password_file="$(mktemp)"
+            trap 'rm -f "$password_file"' EXIT
+            password="$(openssl rand -hex 32)"
+            printf '%s' "$password" > "$password_file"
+            unset password
+            kubectl -n "$NAMESPACE" create secret generic did-indexer-postgres --from-file="password=$password_file"
+          fi
+          sed "s|PLACEHOLDER_INDEXER_IMAGE|${INDEXER_IMAGE}@${DIGEST}|" k8s/xny-staging/did-indexer.yaml | kubectl apply -n "$NAMESPACE" -f -
+        env:
+          DIGEST: ${{ steps.build-indexer.outputs.digest }}
+
+      # The indexer readiness check passes once it has reached the finalized
+      # head. Wait for the initial history replay before changing the resolver.
+      - name: Wait for staging indexer
+        if: env.NAMESPACE == 'xny-staging'
+        run: |
+          kubectl -n "$NAMESPACE" rollout status statefulset/did-indexer-postgres --timeout=8m
+          kubectl -n "$NAMESPACE" rollout status deployment/did-indexer --timeout=26m
+
+      - name: Record the production rollback target
+        if: env.NAMESPACE == 'xny-production'
+        id: previous
+        run: |
+          kubectl -n "$NAMESPACE" rollout status deployment/did-indexer --timeout=60s
+          kubectl -n "$NAMESPACE" rollout status deployment/did-resolver --timeout=60s
+          revision="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')"
+          [[ "$revision" =~ ^[0-9]+$ ]]
+          kubectl -n "$NAMESPACE" rollout history deployment/did-resolver --revision="$revision" >/dev/null
+          template_hash="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o json | jq -cS '.spec.template' | sha256sum | cut -d' ' -f1)"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "template_hash=$template_hash" >> "$GITHUB_OUTPUT"
 
       # Pin the digest rather than the tag: a tag can be moved, and Deployments
       # that track one can silently pull something else on the next restart.
@@ -134,6 +187,7 @@ jobs:
       # produce a new ReplicaSet, so a manual re-deploy actually rolls the pods
       # instead of doing nothing.
       - name: Apply
+        id: apply
         run: |
           sed -e "s|PLACEHOLDER_IMAGE|${IMAGE}@${DIGEST}|" \
               -e "s|PLACEHOLDER_ROLLOUT_ID|${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}|" \
@@ -154,6 +208,38 @@ jobs:
       - name: Wait for rollout
         run: kubectl -n "$NAMESPACE" rollout status deployment/did-resolver --timeout=11m
 
+      - name: Verify staging resolver end to end
+        if: env.NAMESPACE == 'xny-staging'
+        timeout-minutes: 5
+        run: |
+          kubectl -n "$NAMESPACE" exec -i deployment/did-resolver -- node - \
+            84532 did:xny:00de05e5-3be2-48c3-9753-2b62d4c3c998 \
+            < services/resolver/scripts/check-resolver-rollout.js
+
+      - name: Verify production resolver end to end
+        if: env.NAMESPACE == 'xny-production'
+        timeout-minutes: 5
+        run: |
+          kubectl -n "$NAMESPACE" exec -i deployment/did-resolver -- node - \
+            8453 did:xny:0d186d7c-165a-e0dc-f500-01f610cf3c08 https://resolver.did.xny.ai \
+            < services/resolver/scripts/check-resolver-rollout.js
+
+      - name: Restore the previous production resolver on failure
+        if: failure() && env.NAMESPACE == 'xny-production' && steps.previous.outcome == 'success' && steps.apply.outcome != 'skipped'
+        env:
+          PREVIOUS_REVISION: ${{ steps.previous.outputs.revision }}
+          PREVIOUS_TEMPLATE_HASH: ${{ steps.previous.outputs.template_hash }}
+        run: |
+          rollout_id="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o jsonpath='{.spec.template.metadata.annotations.xny\.codatta\.io/rollout-id}')"
+          if [[ "$rollout_id" != "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::notice::The failed run did not change the active resolver pod template."
+            exit 0
+          fi
+          kubectl -n "$NAMESPACE" rollout undo deployment/did-resolver --to-revision="$PREVIOUS_REVISION"
+          kubectl -n "$NAMESPACE" rollout status deployment/did-resolver --timeout=11m
+          restored_template_hash="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o json | jq -cS '.spec.template' | sha256sum | cut -d' ' -f1)"
+          test "$restored_template_hash" = "$PREVIOUS_TEMPLATE_HASH"
+
       - name: Report
         if: always()
-        run: kubectl -n "$NAMESPACE" get deploy,pod -l app=did-resolver
+        run: kubectl -n "$NAMESPACE" get deployment,statefulset,pod -l 'app in (did-resolver,did-indexer,did-indexer-postgres)'
