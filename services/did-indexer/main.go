@@ -24,6 +24,17 @@ const pollInterval = 5 * time.Second
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if len(os.Args) > 1 {
+		if len(os.Args) != 2 || os.Args[1] != "parity-snapshot" {
+			slog.Error("usage: did-indexer [parity-snapshot]")
+			os.Exit(1)
+		}
+		if err := exportParitySnapshot(ctx, os.Stdout); err != nil {
+			slog.Error("DID parity snapshot failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(ctx); err != nil && ctx.Err() == nil {
 		slog.Error("DID indexer stopped", "error", err)
 		os.Exit(1)

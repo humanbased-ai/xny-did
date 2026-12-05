@@ -77,29 +77,31 @@ for the deployment to become ready and verify `synced: true` in `/v1/status`.
 
 ## Verify parity with the RPC resolver
 
-Set `DID_INDEXER_STOP_BLOCK` to a finalized block and wait until `/v1/status`
-reports that block. Export every indexed identifier from the dedicated database,
-including DIDs whose owner is zero. For Base Sepolia, the query is:
-
-```sql
-SELECT 'did:xny:' || identifier
-FROM did_indexer_identity
-WHERE chain_id = 84532
-  AND registry = decode('49bc9d93b52367b9fc173c5ba206d0202a89643a', 'hex')
-ORDER BY identifier;
-```
-
-Save one DID per line and run the check from `services/resolver` after installing its Node dependencies.
+Install the resolver's Node dependencies with `npm ci --prefix services/resolver`,
+then run from the repository root:
 
 ```sh
-DID_INDEXER_URL=http://127.0.0.1:8080 \
-  node scripts/check-indexer-parity.js /path/to/dids.txt
+DID_INDEXER_NETWORK=base-sepolia services/did-indexer/check-rpc-parity.sh
 ```
 
-The script uses `DID_INDEXER_RPC_URL` to read the contract at the API's block.
-It verifies the chain and block hash, then compares the backend JSON and final
-DID Documents byte for byte. Use an RPC endpoint that supports historical
-`eth_call` at the pinned block.
+Set `DID_INDEXER_DATABASE_URL` to the indexer's PostgreSQL database and
+`DID_INDEXER_RPC_URL` to a provider that supports historical `eth_call`.
+The check needs read access to the checkpoint, logs, and projection tables.
+It automatically exports the latest committed checkpoint and all DIDs from
+one read-only transaction, including zero-owner DIDs and registrations whose
+projection is missing. The indexer can keep syncing while the check runs.
+
+The checker verifies the RPC chain ID and block hash before and after the run.
+It uses that block for every RPC call and compares the resolver backend output
+and rendered DID Document. JSON on stdout summarizes the results. Mismatches
+identify the affected DID on stderr. An empty snapshot, mismatch, or read
+failure exits nonzero. The temporary snapshot is removed after the run.
+
+Coverage comes from the indexer's saved registrations and projections. To
+check specific DIDs against an indexer API pinned with `DID_INDEXER_STOP_BLOCK`,
+set `DID_INDEXER_URL` and run
+`node services/resolver/scripts/check-indexer-parity.js /path/to/dids.txt`.
+The file takes one DID per line, including DIDs expected to be absent.
 
 Run `go test ./...` for scanner and ABI checks. Set
 `DID_INDEXER_TEST_DATABASE_URL` to a PostgreSQL URL for a disposable test
