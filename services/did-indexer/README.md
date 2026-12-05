@@ -40,9 +40,19 @@ From this directory, run `go run .` with the environment variables set.
   original value and `revoked` flag, with its list position matching the
   registry slot. Arrays without any slots are omitted from `arrayAttributes`.
   An unknown DID or zero owner returns `404` with the same snapshot fields.
+- `GET /v1/dids/{did}/history?limit=50` returns the current snapshot, the DID's
+  normalized `id`, and `operations` ordered by block number and log index.
+  Each entry includes the Registry event name (`event`), `blockNumber`,
+  `logIndex`, `blockHash`, `transactionHash`, and hex-encoded ABI `data`.
+  This includes registration, ownership changes, controller changes, and both
+  kinds of attribute changes. Revoked DIDs retain their history. A DID with no
+  indexed operations returns an empty array.
+  The limit is 1 to 100 (default 50). Pass `nextAfter` back as `after` until it
+  is omitted. Each page reads up to its own committed snapshot, so pages may
+  include newly indexed operations. Malformed pagination parameters return `400`.
 - `GET /health` reports process health. `GET /ready` returns `200` while
   the current checkpoint has recently been verified at the finalized tip.
-- Both data routes return `503` until the first commit. A malformed DID returns `400`.
+- Data routes return `503` until the first commit. A malformed DID returns `400`.
 
 `did_indexer_checkpoint.next_block` is the first block the worker still needs
 to scan. Compare `next_block - 1` with the RPC provider's finalized block to

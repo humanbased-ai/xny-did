@@ -200,6 +200,7 @@ func newReadAPI(store postgresStore, d deployment, freshness *indexFreshness) ht
 		}
 		writeJSON(w, http.StatusOK, doc)
 	})
+	mux.HandleFunc("GET /v1/dids/{did}/history", store.historyHandler(d, freshness))
 	return mux
 }
 
