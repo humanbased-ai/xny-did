@@ -229,8 +229,8 @@ jobs:
           snapshot_block="$(head -n 1 "$snapshot" | jq -er .blockNumber)"
           snapshot_hash="$(head -n 1 "$snapshot" | jq -er .blockHash)"
           kubectl -n "$NAMESPACE" exec -i deployment/did-resolver -- \
-            env "DID_INDEXER_RPC_URL=$DID_INDEXER_RPC_URL" node - "$snapshot_block" "$snapshot_hash" \
-            < services/resolver/scripts/check-indexer-staging.js
+            env "DID_INDEXER_RPC_URL=$DID_INDEXER_RPC_URL" node - base-sepolia "$snapshot_block" "$snapshot_hash" \
+            < services/resolver/scripts/check-indexer-rollout.js
           cd services/resolver
           npm ci --ignore-scripts --no-audit --no-fund
           node scripts/check-indexer-parity.js --snapshot "$snapshot"

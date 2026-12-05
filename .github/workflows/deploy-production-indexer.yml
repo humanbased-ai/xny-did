@@ -1,0 +1,136 @@
+name: Deploy production DID indexer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+# Share the production resolver deployment lock so the two cannot roll together.
+concurrency:
+  group: deploy-resolver-xny-production
+  cancel-in-progress: false
+
+env:
+  NAMESPACE: xny-production
+  IMAGE: asia-southeast1-docker.pkg.dev/humanbased-ai/humanbased/xny-did-indexer
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Guard the target
+        run: test "$GITHUB_REF" = refs/heads/main
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --prefix services/resolver --ignore-scripts --no-audit --no-fund
+
+      - id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+
+      - uses: docker/login-action@v3
+        with:
+          registry: asia-southeast1-docker.pkg.dev
+          username: oauth2accesstoken
+          password: ${{ steps.auth.outputs.access_token }}
+
+      - uses: docker/setup-buildx-action@v3
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: services/did-indexer
+          file: services/did-indexer/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:production-${{ github.sha }}
+          cache-from: type=gha,scope=did-indexer
+          cache-to: type=gha,scope=did-indexer,mode=max
+
+      - uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: humanbased-cluster
+          location: asia-southeast1
+
+      - name: Record rollback target
+        id: previous
+        shell: bash
+        run: |
+          kubectl -n "$NAMESPACE" rollout status deployment/did-indexer --timeout=60s
+          revision="$(kubectl -n "$NAMESPACE" get deployment did-indexer -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')"
+          [[ "$revision" =~ ^[0-9]+$ ]]
+          kubectl -n "$NAMESPACE" rollout history deployment/did-indexer --revision="$revision" >/dev/null
+          image="$(kubectl -n "$NAMESPACE" get deployment did-indexer -o jsonpath='{.spec.template.spec.containers[?(@.name=="did-indexer")].image}')"
+          resolver_hash="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o json | jq -ceS .spec.template | sha256sum | cut -d' ' -f1)"
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "resolver_hash=$resolver_hash" >> "$GITHUB_OUTPUT"
+          echo "Previous indexer revision $revision at $image"
+
+      - name: Roll out production indexer
+        id: apply
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          kubectl -n "$NAMESPACE" set image deployment/did-indexer "did-indexer=$IMAGE@$DIGEST"
+          kubectl -n "$NAMESPACE" rollout status deployment/did-indexer --timeout=26m
+
+      - name: Verify production history, audit, and RPC parity
+        timeout-minutes: 10
+        env:
+          RESOLVER_INDEXER_URL: http://127.0.0.1:18080
+          PREVIOUS_RESOLVER_HASH: ${{ steps.previous.outputs.resolver_hash }}
+        shell: bash
+        run: |
+          snapshot="$(mktemp)"
+          kubectl -n "$NAMESPACE" port-forward --address 127.0.0.1 deployment/did-indexer 18080:8080 &
+          tunnel_pid=$!
+          trap 'kill "$tunnel_pid" 2>/dev/null || true; rm -f "$snapshot"' EXIT
+          for attempt in {1..20}; do
+            if curl -fsS --max-time 2 "$RESOLVER_INDEXER_URL/ready" >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          curl -fsS --max-time 5 "$RESOLVER_INDEXER_URL/ready" >/dev/null
+
+          DID_INDEXER_RPC_URL="$(kubectl -n "$NAMESPACE" exec deployment/did-indexer -- printenv DID_INDEXER_RPC_URL)"
+          test -n "$DID_INDEXER_RPC_URL"
+          echo "::add-mask::$DID_INDEXER_RPC_URL"
+          export DID_INDEXER_RPC_URL
+
+          kubectl -n "$NAMESPACE" exec deployment/did-indexer -- did-indexer parity-snapshot > "$snapshot"
+          snapshot_block="$(head -n 1 "$snapshot" | jq -er .blockNumber)"
+          snapshot_hash="$(head -n 1 "$snapshot" | jq -er .blockHash)"
+          node services/resolver/scripts/check-indexer-rollout.js base "$snapshot_block" "$snapshot_hash"
+          node services/resolver/scripts/check-indexer-parity.js --snapshot "$snapshot"
+
+          resolver_hash="$(kubectl -n "$NAMESPACE" get deployment did-resolver -o json | jq -ceS .spec.template | sha256sum | cut -d' ' -f1)"
+          test "$resolver_hash" = "$PREVIOUS_RESOLVER_HASH"
+          echo "Production resolver pod template is unchanged"
+
+      - name: Restore the previous indexer on failure
+        if: failure() && steps.previous.outcome == 'success' && steps.apply.outcome != 'skipped'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          PREVIOUS_REVISION: ${{ steps.previous.outputs.revision }}
+          PREVIOUS_IMAGE: ${{ steps.previous.outputs.image }}
+        shell: bash
+        run: |
+          active_image="$(kubectl -n "$NAMESPACE" get deployment did-indexer -o jsonpath='{.spec.template.spec.containers[?(@.name=="did-indexer")].image}')"
+          if [ "$active_image" != "$IMAGE@$DIGEST" ] || [ "$active_image" = "$PREVIOUS_IMAGE" ]; then
+            echo "::notice::No production indexer revision to restore for this run."
+            exit 0
+          fi
+          kubectl -n "$NAMESPACE" rollout undo deployment/did-indexer --to-revision="$PREVIOUS_REVISION"
+          kubectl -n "$NAMESPACE" rollout status deployment/did-indexer --timeout=26m
+          restored_image="$(kubectl -n "$NAMESPACE" get deployment did-indexer -o jsonpath='{.spec.template.spec.containers[?(@.name=="did-indexer")].image}')"
+          test "$restored_image" = "$PREVIOUS_IMAGE"
+          echo "Restored production indexer image $restored_image"
