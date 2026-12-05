@@ -83,11 +83,18 @@ func (s postgresStore) readDocument(ctx context.Context, d deployment, did strin
 	if err != nil {
 		return indexedDocument{}, false, err
 	}
+	doc, found, err := readDocumentAt(ctx, tx, d, did, snapshot)
+	if err != nil || !found {
+		return doc, found, err
+	}
+	return doc, true, tx.Commit()
+}
 
+func readDocumentAt(ctx context.Context, tx *sql.Tx, d deployment, did string, snapshot indexSnapshot) (indexedDocument, bool, error) {
 	doc := indexedDocument{indexSnapshot: snapshot}
 	id := strings.TrimPrefix(did, "did:xny:")
 	var owner []byte
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		SELECT owner FROM did_indexer_identity
 		WHERE chain_id = $1 AND registry = $2 AND identifier = $3
 	`, d.chainID, d.registry.Bytes(), id).Scan(&owner)
@@ -154,7 +161,7 @@ func (s postgresStore) readDocument(ctx context.Context, d deployment, did strin
 	if err := attrs.Err(); err != nil {
 		return doc, false, err
 	}
-	return doc, true, tx.Commit()
+	return doc, true, nil
 }
 
 func newReadAPI(store postgresStore, d deployment, freshness *indexFreshness) http.Handler {
@@ -200,6 +207,8 @@ func newReadAPI(store postgresStore, d deployment, freshness *indexFreshness) ht
 		}
 		writeJSON(w, http.StatusOK, doc)
 	})
+	mux.HandleFunc("GET /v1/dids/{did}/history", store.historyHandler(d, freshness))
+	mux.HandleFunc("GET /v1/registry/audit", store.registryAuditHandler(d, freshness))
 	return mux
 }
 

@@ -38,6 +38,38 @@ function validArrayAttribute(attribute) {
   );
 }
 
+function readStatus(body) {
+  const snapshot = readSnapshot(body);
+  if (
+    !Number.isSafeInteger(body.chainId) ||
+    body.chainId <= 0 ||
+    typeof body.registry !== 'string' ||
+    !ADDRESS.test(body.registry.toLowerCase())
+  ) {
+    throw invalidResponse();
+  }
+  return { chainId: body.chainId, registry: body.registry, ...snapshot };
+}
+
+function readIndexedDocument(identifier, body) {
+  if (
+    body?.id !== identifier ||
+    typeof body.owner !== 'string' ||
+    !ADDRESS.test(body.owner) ||
+    body.owner === '0x0000000000000000000000000000000000000000' ||
+    !Array.isArray(body.controllers) ||
+    body.controllers[0] !== identifier ||
+    !body.controllers.every((controller) => typeof controller === 'string' && DID.test(controller)) ||
+    !Array.isArray(body.arrayAttributes) ||
+    !body.arrayAttributes.every(validArrayAttribute)
+  ) {
+    throw invalidResponse();
+  }
+  return toDidDocumentShape(
+    body.id, body.owner, body.controllers, body.arrayAttributes
+  );
+}
+
 class IndexerBackend {
   constructor(url, timeoutMs = DEFAULT_TIMEOUT_MS, deployment) {
     const baseURL = typeof url === 'string' && URL.canParse(url) ? new URL(url) : null;
@@ -82,16 +114,7 @@ class IndexerBackend {
 
   async status() {
     const { body } = await this.request('v1/status');
-    const snapshot = readSnapshot(body);
-    if (
-      !Number.isSafeInteger(body.chainId) ||
-      body.chainId <= 0 ||
-      typeof body.registry !== 'string' ||
-      !ADDRESS.test(body.registry.toLowerCase())
-    ) {
-      throw invalidResponse();
-    }
-    return { chainId: body.chainId, registry: body.registry, ...snapshot };
+    return readStatus(body);
   }
 
   async fetchWithSnapshot(identifier) {
@@ -116,23 +139,7 @@ class IndexerBackend {
     if (!found) {
       return { snapshot, document: null };
     }
-    if (
-      body.id !== identifier ||
-      typeof body.owner !== 'string' ||
-      !ADDRESS.test(body.owner) ||
-      body.owner === '0x0000000000000000000000000000000000000000' ||
-      !Array.isArray(body.controllers) ||
-      body.controllers[0] !== identifier ||
-      !body.controllers.every((controller) => typeof controller === 'string' && DID.test(controller)) ||
-      !Array.isArray(body.arrayAttributes) ||
-      !body.arrayAttributes.every(validArrayAttribute)
-    ) {
-      throw invalidResponse();
-    }
-    const document = toDidDocumentShape(
-      body.id, body.owner, body.controllers, body.arrayAttributes
-    );
-    return { snapshot, document };
+    return { snapshot, document: readIndexedDocument(identifier, body) };
   }
 
   async fetch(identifier) {
@@ -144,4 +151,4 @@ class IndexerBackend {
   }
 }
 
-module.exports = { IndexerBackend };
+module.exports = { IndexerBackend, readIndexedDocument, readStatus };

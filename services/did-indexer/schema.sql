@@ -19,6 +19,12 @@ CREATE TABLE IF NOT EXISTS did_indexer_registry_log (
     FOREIGN KEY (chain_id, registry) REFERENCES did_indexer_checkpoint
 );
 
+CREATE INDEX IF NOT EXISTS did_indexer_registry_log_did_history
+    ON did_indexer_registry_log (chain_id, registry, substring(event_data FROM 1 FOR 32), block_num, log_index);
+
+CREATE INDEX IF NOT EXISTS did_indexer_registry_log_event
+    ON did_indexer_registry_log (chain_id, registry, (topics[1]), block_num, log_index);
+
 CREATE TABLE IF NOT EXISTS did_indexer_identity (
     chain_id   bigint NOT NULL,
     registry   bytea NOT NULL,
