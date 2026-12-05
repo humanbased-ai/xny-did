@@ -50,6 +50,14 @@ From this directory, run `go run .` with the environment variables set.
   The limit is 1 to 100 (default 50). Pass `nextAfter` back as `after` until it
   is omitted. Each page reads up to its own committed snapshot, so pages may
   include newly indexed operations. Malformed pagination parameters return `400`.
+- `GET /v1/registry/audit` returns the current snapshot and the Registry proxy's
+  `Initialized` and `Upgraded` events in block and log order. Each event carries
+  `blockNumber`, `blockHash`, `logIndex`, and `transactionHash`, plus a decimal
+  string `version` for `Initialized` or a hex `implementation` for `Upgraded`.
+  Use `event=Initialized` or `event=Upgraded` to filter. Use `limit` (1–100,
+  default 50) and pass `nextAfter` back as `after` with the same filter. Each
+  page is bounded by its own committed snapshot. The query uses stored logs
+  and works for events indexed before this endpoint was added.
 - `GET /health` reports process health. `GET /ready` returns `200` while
   the current checkpoint has recently been verified at the finalized tip.
 - Data routes return `503` until the first commit. A malformed DID returns `400`.

@@ -55,6 +55,19 @@ type didOperation struct {
 	Data            string `json:"data"`
 }
 
+func historyCursor(blockNumber, logIndex int64) string {
+	return strconv.FormatInt(blockNumber, 10) + ":" + strconv.FormatInt(logIndex, 10)
+}
+
+func readHistoryQuery(r *http.Request) (url.Values, historyPage, error) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, historyPage{}, err
+	}
+	page, err := parseHistoryPage(query)
+	return query, page, err
+}
+
 func parseHistoryPage(query url.Values) (historyPage, error) {
 	page := historyPage{limit: 50, afterIndex: -1}
 	if values, present := query["limit"]; present {
@@ -115,7 +128,7 @@ func (s postgresStore) readHistory(ctx context.Context, d deployment, did string
 		}
 		if len(history.Operations) == page.limit {
 			last := history.Operations[page.limit-1]
-			history.NextAfter = strconv.FormatInt(last.BlockNumber, 10) + ":" + strconv.FormatInt(last.LogIndex, 10)
+			history.NextAfter = historyCursor(last.BlockNumber, last.LogIndex)
 			break
 		}
 		op.Event = historyEventNames[common.BytesToHash(topic)]
@@ -140,12 +153,7 @@ func (s postgresStore) historyHandler(d deployment, freshness *indexFreshness) h
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalidDid"})
 			return
 		}
-		query, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalidPage"})
-			return
-		}
-		page, err := parseHistoryPage(query)
+		_, page, err := readHistoryQuery(r)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalidPage"})
 			return
