@@ -216,6 +216,25 @@ jobs:
             84532 did:xny:00de05e5-3be2-48c3-9753-2b62d4c3c998 \
             < services/resolver/scripts/check-resolver-rollout.js
 
+      - name: Verify staging indexer history, audit, and RPC parity
+        if: env.NAMESPACE == 'xny-staging'
+        timeout-minutes: 8
+        shell: bash
+        env:
+          DID_INDEXER_RPC_URL: https://base-sepolia.gateway.tenderly.co
+        run: |
+          snapshot="$(mktemp)"
+          trap 'rm -f "$snapshot"' EXIT
+          kubectl -n "$NAMESPACE" exec deployment/did-indexer -- did-indexer parity-snapshot > "$snapshot"
+          snapshot_block="$(head -n 1 "$snapshot" | jq -er .blockNumber)"
+          snapshot_hash="$(head -n 1 "$snapshot" | jq -er .blockHash)"
+          kubectl -n "$NAMESPACE" exec -i deployment/did-resolver -- \
+            env "DID_INDEXER_RPC_URL=$DID_INDEXER_RPC_URL" node - "$snapshot_block" "$snapshot_hash" \
+            < services/resolver/scripts/check-indexer-staging.js
+          cd services/resolver
+          npm ci --ignore-scripts --no-audit --no-fund
+          node scripts/check-indexer-parity.js --snapshot "$snapshot"
+
       - name: Verify production resolver end to end
         if: env.NAMESPACE == 'xny-production'
         timeout-minutes: 5
