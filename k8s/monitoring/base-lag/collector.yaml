@@ -46,6 +46,12 @@ spec:
         - name: probe
           image: asia-southeast1-docker.pkg.dev/humanbased-ai/humanbased/xny-did-resolver@sha256:8066a9c34213756ba33292e7495b23eff2655f1cb0318bee79dde81c52168a0f
           args: [node, /etc/base-lag/probe.js]
+          env:
+            - name: DID_INDEXER_RPC_URL
+              valueFrom:
+                secretKeyRef:
+                  name: xny-secrets
+                  key: INDEXER_RPC_URL
           ports:
             - name: metrics
               containerPort: 9464

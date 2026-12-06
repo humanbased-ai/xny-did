@@ -32,3 +32,53 @@ series have data. When testing a live alert, use a temporary, uniquely named
 synthetic rule with the production metric plus an offset. Check the
 `ALERTS{alertstate="firing",namespace="xny-production"}` series, then delete
 the temporary rule and check it was removed.
+
+## DID indexer finalized heights
+
+The collector scrapes every 30 seconds and exports
+`xny_did_indexer_base_height_blocks` for the checkpoint, the indexer's configured
+RPC, and two Base finalized references. The source labels are `checkpoint`,
+`indexer_rpc`, `reference_1`, and `reference_2`. In production, the collector
+uses the same RPC secret as the indexer and uses Tenderly and PublicNode as the
+references. A failed source has no height sample for that scrape.
+
+For staging, the overlay selects Base Sepolia. The configured RPC is Tenderly,
+and the references are Base and PublicNode. Update the staging collector's RPC
+configuration when changing the staging indexer's endpoint.
+
+```sh
+kubectl --context gke_humanbased-ai_asia-southeast1_humanbased-cluster apply -k k8s/monitoring/base-lag-staging
+```
+
+The following queries require every input height. For staging, replace
+`xny-production` with `xny-staging`. The first measures how far the configured
+RPC trails both references.
+
+```promql
+clamp_min(
+  (
+    min without (source) (xny_did_indexer_base_height_blocks{namespace="xny-production",job="did-indexer-base-lag",source=~"reference_1|reference_2"})
+    and
+    (count without (source) (xny_did_indexer_base_height_blocks{namespace="xny-production",job="did-indexer-base-lag",source=~"reference_1|reference_2"}) == 2)
+  )
+  - ignoring (source)
+  xny_did_indexer_base_height_blocks{namespace="xny-production",job="did-indexer-base-lag",source="indexer_rpc"},
+  0
+)
+```
+
+The second measures how far the checkpoint trails the height all three RPCs
+can corroborate.
+
+```promql
+clamp_min(
+  (
+    min without (source) (xny_did_indexer_base_height_blocks{namespace="xny-production",job="did-indexer-base-lag",source=~"indexer_rpc|reference_1|reference_2"})
+    and
+    (count without (source) (xny_did_indexer_base_height_blocks{namespace="xny-production",job="did-indexer-base-lag",source=~"indexer_rpc|reference_1|reference_2"}) == 3)
+  )
+  - ignoring (source)
+  xny_did_indexer_base_height_blocks{namespace="xny-production",job="did-indexer-base-lag",source="checkpoint"},
+  0
+)
+```
