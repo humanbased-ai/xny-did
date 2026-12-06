@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: did-indexer-base-lag
+spec:
+  template:
+    spec:
+      containers:
+        - name: probe
+          env:
+            - name: BASE_LAG_CHAIN_ID
+              value: "84532"
+            # Keep this in sync with the staging indexer's RPC endpoint.
+            - name: DID_INDEXER_RPC_URL
+              value: https://base-sepolia.gateway.tenderly.co
+              valueFrom: null
+            - name: BASE_LAG_REFERENCE_1_URL
+              value: https://sepolia.base.org
+            - name: BASE_LAG_REFERENCE_2_URL
+              value: https://base-sepolia-rpc.publicnode.com
