@@ -184,16 +184,3 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: did-indexer
-  namespace: xny-production
-spec:
-  # Keep the sole healthy writer available during voluntary node scale-down.
-  minAvailable: 1
-  unhealthyPodEvictionPolicy: AlwaysAllow
-  selector:
-    matchLabels:
-      app: did-indexer
