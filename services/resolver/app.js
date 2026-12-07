@@ -2,6 +2,9 @@
 
 const express = require('express');
 const controllers = require('./controllers/Default');
+const { createHttpMetrics } = require('./service/httpMetrics');
+
+const resolutionPath = '/1.0/identifiers/:identifier';
 
 // Express app construction, separated from process concerns (listening, signal
 // handling) in index.js so the probe routes can be exercised from tests without
@@ -14,7 +17,15 @@ function createApp() {
   const state = { shuttingDown: false };
 
   const app = express();
+  const httpMetrics = createHttpMetrics();
 
+  app.use((req, res, next) => {
+    res.once('finish', () => {
+      const route = req.route?.path === resolutionPath ? 'resolve' : 'other';
+      httpMetrics.record(route, res.statusCode);
+    });
+    next();
+  });
   app.use(express.json());
 
   // Kept in its original position: registered after express.json() but before the
@@ -53,9 +64,9 @@ function createApp() {
     res.status(200).json({ status: 'ready' });
   });
 
-  app.get('/1.0/identifiers/:identifier', controllers.resolve);
+  app.get(resolutionPath, controllers.resolve);
 
-  return { app, state };
+  return { app, state, httpMetrics };
 }
 
 module.exports = { createApp };

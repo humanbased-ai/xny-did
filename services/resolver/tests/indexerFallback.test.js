@@ -4,7 +4,7 @@ const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { Interface, ZeroAddress } = require('ethers');
-const { serveRpcFallbackMetrics } = require('../service/rpcFallbackMetrics');
+const { createHttpMetrics, createMetricsHandler } = require('../service/httpMetrics');
 
 const INDEXED_OWNER = '0x000000000000000000000000000000000000001a';
 const RPC_OWNER = '0x000000000000000000000000000000000000002b';
@@ -60,7 +60,7 @@ before(async () => {
       sendJSON(res, { jsonrpc: '2.0', id: call.id, ...payload });
     });
   });
-  metrics = http.createServer(serveRpcFallbackMetrics);
+  metrics = http.createServer(createMetricsHandler(createHttpMetrics()));
   await Promise.all([indexer, rpc, metrics].map((server) => new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))));
   process.env.NODE_CONFIG = JSON.stringify({
     RESOLVER_BACKEND: 'indexer',
