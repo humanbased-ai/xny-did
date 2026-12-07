@@ -2,6 +2,12 @@
 src = "src"
 out = "out"
 libs = ["lib"]
+# OpenZeppelin dependencies define their own scoped aliases. Root contracts
+# import the copies vendored directly under lib/.
+remappings = [
+    "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
+    "@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/",
+]
 fs_permissions = [{ access = "read-write", path = "./" }]
 optimizer = true
 optimizer_runs = 200
