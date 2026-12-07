@@ -55,10 +55,15 @@ spec:
           ports:
             - containerPort: 8080
               protocol: TCP
+            - name: metrics
+              containerPort: 9090
+              protocol: TCP
           envFrom:
             - configMapRef:
                 name: xny-common
           env:
+            - name: RESOLVER_METRICS_PORT
+              value: "9090"
             # Keep staging's chain and registry explicit: image defaults target Base mainnet.
             - name: RESOLVER_BACKEND
               value: indexer
@@ -201,3 +206,17 @@ spec:
                 name: did-resolver
                 port:
                   number: 8080
+---
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: did-resolver
+  namespace: xny-staging
+spec:
+  selector:
+    matchLabels:
+      app: did-resolver
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: 15s

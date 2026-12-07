@@ -3,7 +3,7 @@
 const http = require('http');
 const { createApp } = require('./app');
 const ResolverInstance = require('./service/resolver');
-const { serveRpcFallbackMetrics } = require('./service/rpcFallbackMetrics');
+const { createMetricsHandler } = require('./service/httpMetrics');
 
 // Read straight from process.env rather than through the `config` package: these
 // serving settings have defaults that suit every deployment, and config/default.json is
@@ -20,7 +20,7 @@ const drainMs = Number(process.env.RESOLVER_DRAIN_MS) || 5000;
 
 global.Resolver = ResolverInstance;
 
-const { app, state } = createApp();
+const { app, state, httpMetrics } = createApp();
 
 const server = http.createServer(app);
 
@@ -28,7 +28,7 @@ const server = http.createServer(app);
 // The production Ingress only routes to the main listener.
 const metricsPort = Number(process.env.RESOLVER_METRICS_PORT);
 if (Number.isInteger(metricsPort) && metricsPort > 0 && metricsPort <= 65535) {
-    const metricsServer = http.createServer(serveRpcFallbackMetrics);
+    const metricsServer = http.createServer(createMetricsHandler(httpMetrics));
     metricsServer.on('error', (error) => {
         console.error('Resolver metrics listener failed:', error.message);
     });
