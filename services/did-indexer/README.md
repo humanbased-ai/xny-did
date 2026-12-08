@@ -116,9 +116,11 @@ Run `go test ./...` for scanner and ABI checks. Set
 database to also exercise the read API, projection replay, transactions, and
 concurrent writers. The integration tests use isolated schemas.
 
-## Staging scan metrics
+## Scan metrics
 
-Staging's managed Prometheus scrapes the indexer at `/metrics` every 15 seconds.
+Managed Prometheus scrapes the staging and production indexers at `/metrics`
+every 15 seconds. The production PodMonitoring is checked in separately from
+the indexer workload manifest.
 
 - `did_indexer_scan_batch_duration_seconds` covers an entire scan attempt,
   including RPC calls and the database transaction. Its outcomes are
