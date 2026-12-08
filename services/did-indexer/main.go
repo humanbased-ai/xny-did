@@ -129,8 +129,12 @@ func run(ctx context.Context) error {
 		return err
 	}
 	freshness := &indexFreshness{}
+	metrics := &scanMetrics{}
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", metrics)
+	mux.Handle("/", newReadAPI(store, d, freshness))
 	server := &http.Server{
-		Handler: newReadAPI(store, d, freshness), ReadHeaderTimeout: 5 * time.Second,
+		Handler: mux, ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second,
 	}
 	defer server.Close()
@@ -144,7 +148,7 @@ func run(ctx context.Context) error {
 
 	s := scanner{chain: rpcChain{client}, store: store, deployment: d, batchSize: batchSize, stopBlock: stopBlock, freshness: freshness}
 	slog.Info("DID indexer started", "chain_id", d.chainID, "registry", d.registry.Hex(), "listen", listener.Addr())
-	err = s.poll(ctx)
+	err = s.poll(ctx, metrics)
 	select {
 	case serverErr := <-serveError:
 		return serverErr
@@ -153,10 +157,13 @@ func run(ctx context.Context) error {
 	}
 }
 
-func (s scanner) poll(ctx context.Context) error {
+func (s scanner) poll(ctx context.Context, metrics *scanMetrics) error {
 	for ctx.Err() == nil {
 		batch, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		started := time.Now()
+		metrics.start(started)
 		progressed, err := s.step(batch)
+		metrics.finish(time.Now(), progressed, err)
 		cancel()
 		if errors.Is(err, errCheckpointFork) {
 			return err

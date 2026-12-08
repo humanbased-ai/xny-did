@@ -1,0 +1,47 @@
+name: DID indexer tests
+
+on:
+  pull_request:
+    paths:
+      - 'services/did-indexer/**'
+      - 'k8s/xny-production/did-indexer-podmonitoring.yaml'
+      - '.github/workflows/did-indexer-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'services/did-indexer/**'
+      - 'k8s/xny-production/did-indexer-podmonitoring.yaml'
+      - '.github/workflows/did-indexer-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Go and PostgreSQL
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/did-indexer
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 3s
+          --health-timeout 2s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/did-indexer/go.mod
+          cache-dependency-path: services/did-indexer/go.sum
+      - run: go vet ./...
+      - run: go test -race ./...
+        env:
+          DID_INDEXER_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres?sslmode=disable

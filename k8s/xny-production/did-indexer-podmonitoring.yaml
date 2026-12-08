@@ -1,0 +1,13 @@
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: did-indexer
+  namespace: xny-production
+spec:
+  selector:
+    matchLabels:
+      app: did-indexer
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
