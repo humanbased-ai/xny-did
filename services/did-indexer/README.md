@@ -115,3 +115,27 @@ Run `go test ./...` for scanner and ABI checks. Set
 `DID_INDEXER_TEST_DATABASE_URL` to a PostgreSQL URL for a disposable test
 database to also exercise the read API, projection replay, transactions, and
 concurrent writers. The integration tests use isolated schemas.
+
+## Staging scan metrics
+
+Staging's managed Prometheus scrapes the indexer at `/metrics` every 15 seconds.
+
+- `did_indexer_scan_batch_duration_seconds` covers an entire scan attempt,
+  including RPC calls and the database transaction. Its outcomes are
+  `committed`, `idle` (no checkpoint advance), and `error`.
+- `did_indexer_checkpoint_last_commit_timestamp_seconds` advances after a
+  successful checkpoint transaction. It starts at zero after a restart until
+  the process makes its first commit.
+- `did_indexer_scan_in_flight_since_timestamp_seconds` is the Unix start time of
+  an active attempt and is zero between attempts. With the staging
+  `namespace` and `job` selectors, use
+  `time() - (did_indexer_scan_in_flight_since_timestamp_seconds > 0)`
+  to see elapsed time even while a batch is blocked.
+
+Compare the checkpoint and indexer's finalized RPC height from
+`xny_did_indexer_base_height_blocks`. When the RPC height jumps and the
+checkpoint catches up, the commit timestamp advances and the committed
+histogram records the batch duration. When the checkpoint stays behind the
+indexer's RPC, a growing in-flight age with an unchanged commit timestamp
+shows an active attempt taking longer. Use the two reference RPC heights to
+identify a lagging upstream and the error histogram to spot failed attempts.
